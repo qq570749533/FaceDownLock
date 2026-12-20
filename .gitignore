@@ -1,4 +1,5 @@
 build/
 packages/
+verify/
 *.deb
 .DS_Store
