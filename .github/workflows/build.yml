@@ -1,0 +1,28 @@
+name: Build FaceDownLock
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: brew install ldid dpkg
+
+      - name: Build deb
+        run: bash build.sh
+
+      - name: Show load commands
+        run: |
+          otool -L build/root/Library/MobileSubstrate/DynamicLibraries/FaceDownLock.dylib
+          otool -hv build/root/Library/MobileSubstrate/DynamicLibraries/FaceDownLock.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FaceDownLock-deb
+          path: com.facedowntolock_*.deb

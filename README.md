@@ -1,0 +1,31 @@
+# FaceDownLock（设备朝下锁屏）
+
+屏幕朝下放置时自动锁定设备，注入 `com.apple.springboard`。面向 Dopamine 等
+rootless / roothide 越狱，arm64e 单切片。
+
+## 行为
+
+- 用 `CMMotionManager` 的 `deviceMotion.gravity` 判定姿态：连续 2 帧接近水平且屏幕朝下
+  （`fabs(y) <= 0.15 && z >= 0.8`）才触发一次锁屏。
+- 已锁定时不再重复触发；设备转朝上后复位，允许下一次朝下再次锁屏。
+- 锁屏走 `SpringBoard sharedApplication -> _simulateLockButtonPress`（模拟锁屏键，
+  连同背光熄灭）；缺该选择器时回退 `SBLockScreenManager lockUIFromSource:withOptions:`。
+
+## 打包方式
+
+`build.sh` 用 clang 编单切片 **arm64e** dylib（libobjc 原生运行时，不链接
+CydiaSubstrate / Logos），再手搓 deb。CI 为 macOS runner，产物 artifact `FaceDownLock-deb`。
+
+```
+FaceDownLock.m            姿态检测与锁屏逻辑
+FaceDownLock.plist        Filter → Bundles → com.apple.springboard
+control                   deb 元数据
+build.sh                  clang 编译 + dpkg-deb 打包
+.github/workflows/build.yml   CI：macos-latest，ldid + dpkg
+```
+
+## 备注
+
+- 最低部署版本 15.0，编译 SDK 16.5。
+- 若在某台设备上朝下/朝上判定反了（拿起时锁屏），把 `FDLClassify` 里 FaceUp / FaceDown
+  两条的 `z` 阈值对调即可。
