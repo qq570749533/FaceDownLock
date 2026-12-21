@@ -22,6 +22,7 @@ static const double FDL_SIDE_TOLERANCE    = 0.15;  // |y| 容差
 static const NSTimeInterval FDL_MOTION_INTERVAL = 1.0 / 20.0;
 static const NSInteger FDL_DOWN_STREAK_NEEDED = 2;  // 连续 N 帧朝下才挂延迟锁，滤抖动
 static const NSTimeInterval FDL_LOCK_DELAY = 3.0;  // 朝下静置多久后锁屏
+static const NSTimeInterval FDL_RELOCK_COOLDOWN = 6.0;  // 锁屏后冷却窗：窗内不再挂锁，防息屏/亮屏振荡
 
 typedef NS_ENUM(NSInteger, FDLMotionType) {
     FDLMotionOther = 0,
@@ -35,6 +36,7 @@ static CMMotionManager *fdl_motion;
 static NSInteger fdl_downStreak = 0;
 static BOOL fdl_lockedThisEpisode = NO;
 static dispatch_block_t fdl_pendingLock;
+static NSTimeInterval fdl_lastLockTime = 0;   // 最近一次成功锁屏时间，用于冷却窗节流
 
 #pragma mark - 私有接口（运行时解析，不依赖私有头文件）
 
@@ -51,20 +53,22 @@ static Class FDLLockScreenMgrClass(void) {
 }
 
 static BOOL FDLIsDeviceLocked(void) {
-    Class sbCls = FDLSpringBoardClass();
-    if (sbCls) {
-        id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
-        if (sb && [sb respondsToSelector:@selector(isLocked)]) {
-            return ((BOOL (*)(id, SEL))objc_msgSend)(sb, @selector(isLocked));
+    @try {
+        Class sbCls = FDLSpringBoardClass();
+        if (sbCls) {
+            id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
+            if (sb && [sb respondsToSelector:@selector(isLocked)]) {
+                return ((BOOL (*)(id, SEL))objc_msgSend)(sb, @selector(isLocked));
+            }
         }
-    }
-    Class mgrCls = FDLLockScreenMgrClass();
-    if (mgrCls) {
-        id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
-        if (mgr && [mgr respondsToSelector:@selector(isUILocked)]) {
-            return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, @selector(isUILocked));
+        Class mgrCls = FDLLockScreenMgrClass();
+        if (mgrCls) {
+            id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
+            if (mgr && [mgr respondsToSelector:@selector(isUILocked)]) {
+                return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, @selector(isUILocked));
+            }
         }
-    }
+    } @catch (__unused NSException *e) {}
     return NO;
 }
 
@@ -96,10 +100,14 @@ static void FDLScheduleLock(void) {
 
     fdl_pendingLock = dispatch_block_create(0, ^{
         fdl_pendingLock = nil;
-        if (!FDLIsDeviceLocked()) {
-            FDLLockDevice();
-            fdl_lockedThisEpisode = YES;
-        }
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        // 已锁，或仍在锁屏冷却窗内：都不再重复模拟锁屏键，避免息屏/亮屏振荡。
+        if (FDLIsDeviceLocked()) return;
+        if (fdl_lastLockTime > 0 && now - fdl_lastLockTime < FDL_RELOCK_COOLDOWN) return;
+        FDLLockDevice();
+        fdl_lockedThisEpisode = YES;
+        fdl_downStreak = 0;
+        fdl_lastLockTime = now;
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FDL_LOCK_DELAY * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), fdl_pendingLock);
@@ -130,15 +138,19 @@ static void FDLHandleMotion(CMDeviceMotion *motion) {
 
     if (type == FDLMotionFaceDown) {
         fdl_downStreak++;
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        BOOL inCooldown = (fdl_lastLockTime > 0 && now - fdl_lastLockTime < FDL_RELOCK_COOLDOWN);
         if (fdl_downStreak >= FDL_DOWN_STREAK_NEEDED &&
-            !fdl_lockedThisEpisode && !FDLIsDeviceLocked()) {
+            !fdl_lockedThisEpisode && !inCooldown && !FDLIsDeviceLocked()) {
             FDLScheduleLock();
         }
     } else {
-        // 离开朝下即取消待执行的延迟锁；转朝上后复位，允许下一次朝下再次触发。
+        // 离开朝下即取消待执行的延迟锁，并复位本回合标记：
+        // 只要不再处于朝下姿态（含竖立/斜握 Other），就允许下次朝下重新判定，
+        // 避免只在 FaceUp 复位导致第二次朝下被永久挡住、需注销才恢复。
         FDLCancelPendingLock();
         fdl_downStreak = 0;
-        if (type == FDLMotionFaceUp) fdl_lockedThisEpisode = NO;
+        fdl_lockedThisEpisode = NO;
     }
 }
 
