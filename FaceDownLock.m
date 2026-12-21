@@ -146,11 +146,5 @@ static void FDLStartMotion(void) {
 __attribute__((constructor)) static void FDLInstall(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         FDLStartMotion();
-
-        // 载入标记：确认 dylib 真的被注入（Filza 可见对应偏好文件）。
-        NSUserDefaults *marker = [[NSUserDefaults alloc] initWithSuiteName:@"com.facedowntolock"];
-        [marker setObject:[NSDate date] forKey:@"loadedAt"];
-        [marker setObject:@"1.1.0" forKey:@"version"];
-        [marker synchronize];
     });
 }
