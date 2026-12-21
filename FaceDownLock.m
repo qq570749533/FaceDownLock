@@ -38,15 +38,27 @@ static dispatch_block_t fdl_pendingLock;
 
 #pragma mark - 私有接口（运行时解析，不依赖私有头文件）
 
+// 固定私有类指针缓存：运动回调高频判定，避免每帧重复字符串类查找。
+static Class FDLSpringBoardClass(void) {
+    static Class cls;
+    if (!cls) cls = objc_getClass("SpringBoard");
+    return cls;
+}
+static Class FDLLockScreenMgrClass(void) {
+    static Class cls;
+    if (!cls) cls = objc_getClass("SBLockScreenManager");
+    return cls;
+}
+
 static BOOL FDLIsDeviceLocked(void) {
-    Class sbCls = objc_getClass("SpringBoard");
+    Class sbCls = FDLSpringBoardClass();
     if (sbCls) {
         id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
         if (sb && [sb respondsToSelector:@selector(isLocked)]) {
             return ((BOOL (*)(id, SEL))objc_msgSend)(sb, @selector(isLocked));
         }
     }
-    Class mgrCls = objc_getClass("SBLockScreenManager");
+    Class mgrCls = FDLLockScreenMgrClass();
     if (mgrCls) {
         id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
         if (mgr && [mgr respondsToSelector:@selector(isUILocked)]) {
@@ -58,7 +70,7 @@ static BOOL FDLIsDeviceLocked(void) {
 
 static void FDLLockDevice(void) {
     // 主路径：模拟锁屏键按下（连同背光一起熄灭）。
-    Class sbCls = objc_getClass("SpringBoard");
+    Class sbCls = FDLSpringBoardClass();
     if (sbCls) {
         id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
         if (sb && [sb respondsToSelector:@selector(_simulateLockButtonPress)]) {
@@ -67,7 +79,7 @@ static void FDLLockDevice(void) {
         }
     }
     // 回退：锁 UI（不保证熄灭背光）。
-    Class mgrCls = objc_getClass("SBLockScreenManager");
+    Class mgrCls = FDLLockScreenMgrClass();
     if (mgrCls) {
         id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
         if (mgr && [mgr respondsToSelector:@selector(lockUIFromSource:withOptions:)]) {
