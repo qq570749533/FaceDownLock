@@ -1,6 +1,6 @@
 Package: com.facedowntolock
 Name: 设备朝下锁屏
-Version: 1.1.1
+Version: 1.1.2
 Architecture: iphoneos-arm64e
 Description: iPhone 屏幕朝下放置时自动锁定设备
 Maintainer: qq570749533

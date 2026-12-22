@@ -73,24 +73,26 @@ static BOOL FDLIsDeviceLocked(void) {
 }
 
 static void FDLLockDevice(void) {
-    // 主路径：模拟锁屏键按下（连同背光一起熄灭）。
-    Class sbCls = FDLSpringBoardClass();
-    if (sbCls) {
-        id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
-        if (sb && [sb respondsToSelector:@selector(_simulateLockButtonPress)]) {
-            ((void (*)(id, SEL))objc_msgSend)(sb, @selector(_simulateLockButtonPress));
-            return;
+    @try {
+        // 主路径：模拟锁屏键按下（连同背光一起熄灭）。
+        Class sbCls = FDLSpringBoardClass();
+        if (sbCls) {
+            id sb = ((id (*)(Class, SEL))objc_msgSend)(sbCls, @selector(sharedApplication));
+            if (sb && [sb respondsToSelector:@selector(_simulateLockButtonPress)]) {
+                ((void (*)(id, SEL))objc_msgSend)(sb, @selector(_simulateLockButtonPress));
+                return;
+            }
         }
-    }
-    // 回退：锁 UI（不保证熄灭背光）。
-    Class mgrCls = FDLLockScreenMgrClass();
-    if (mgrCls) {
-        id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
-        if (mgr && [mgr respondsToSelector:@selector(lockUIFromSource:withOptions:)]) {
-            ((void (*)(id, SEL, NSUInteger, id))objc_msgSend)(
-                mgr, @selector(lockUIFromSource:withOptions:), 0, nil);
+        // 回退：锁 UI（不保证熄灭背光）。
+        Class mgrCls = FDLLockScreenMgrClass();
+        if (mgrCls) {
+            id mgr = ((id (*)(Class, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance));
+            if (mgr && [mgr respondsToSelector:@selector(lockUIFromSource:withOptions:)]) {
+                ((void (*)(id, SEL, NSUInteger, id))objc_msgSend)(
+                    mgr, @selector(lockUIFromSource:withOptions:), 0, nil);
+            }
         }
-    }
+    } @catch (__unused NSException *e) {}
 }
 
 #pragma mark - 延迟锁调度
@@ -157,14 +159,16 @@ static void FDLHandleMotion(CMDeviceMotion *motion) {
 #pragma mark - 启动
 
 static void FDLStartMotion(void) {
-    fdl_motion = [[CMMotionManager alloc] init];
-    if (!fdl_motion || !fdl_motion.deviceMotionAvailable) return;
+    @try {
+        fdl_motion = [[CMMotionManager alloc] init];
+        if (!fdl_motion || !fdl_motion.deviceMotionAvailable) return;
 
-    fdl_motion.deviceMotionUpdateInterval = FDL_MOTION_INTERVAL;
-    [fdl_motion startDeviceMotionUpdatesToQueue:[NSOperationQueue mainQueue]
-                                     withHandler:^(CMDeviceMotion *motion, NSError *error) {
-        FDLHandleMotion(motion);
-    }];
+        fdl_motion.deviceMotionUpdateInterval = FDL_MOTION_INTERVAL;
+        [fdl_motion startDeviceMotionUpdatesToQueue:[NSOperationQueue mainQueue]
+                                         withHandler:^(CMDeviceMotion *motion, NSError *error) {
+            FDLHandleMotion(motion);
+        }];
+    } @catch (__unused NSException *e) {}
 }
 
 __attribute__((constructor)) static void FDLInstall(void) {
