@@ -184,7 +184,7 @@ static void FDLStartMotion(void) {
         fdl_motion.deviceMotionUpdateInterval = FDL_MOTION_INTERVAL;
         fdl_motionQueue = [[NSOperationQueue alloc] init];
         fdl_motionQueue.maxConcurrentOperationCount = 1;
-        fdl_motionQueue.name = "com.facedowntolock.motion";
+        fdl_motionQueue.name = @"com.facedowntolock.motion";
         [fdl_motion startDeviceMotionUpdatesToQueue:fdl_motionQueue
                                          withHandler:^(CMDeviceMotion *motion, NSError *error) {
             FDLHandleMotion(motion);
