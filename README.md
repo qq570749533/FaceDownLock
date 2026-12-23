@@ -7,10 +7,12 @@ rootless / roothide 越狱，arm64e 单切片。
 
 - 用 `CMMotionManager` 的 `deviceMotion.gravity` 判定姿态：连续 2 帧接近水平且屏幕朝下
   （`fabs(y) <= 0.15 && z >= 0.8`）后，挂一个 **3 秒延迟锁**；静置满 3 秒才锁屏。
-- 延迟期间翻起 / 离开朝下即取消待执行的锁屏；触发时再确认仍未锁才执行。
+- 运动回调在后台串行队列判定，共享状态由串行队列守护，锁屏动作在主线程下发；
+  延迟期间翻起 / 离开朝下即取消待执行的锁屏；触发时再确认仍未锁才执行。
 - 已锁定时不再重复触发；设备转朝上后复位，允许下一次朝下再次锁屏。
 - 锁屏走 `SpringBoard sharedApplication -> _simulateLockButtonPress`（模拟锁屏键，
-  连同背光熄灭）；缺该选择器时回退 `SBLockScreenManager lockUIFromSource:withOptions:`。
+  连同背光熄灭）；缺该选择器时回退 `SBLockScreenManager lockUIFromSource:withOptions:`；
+  两条路径都失败时不记冷却，允许下次朝下重新触发。
 
 ## 打包方式
 
@@ -27,6 +29,6 @@ build.sh                  clang 编译 + dpkg-deb 打包
 
 ## 备注
 
-- 最低部署版本 15.0，编译 SDK 16.5。
+- 最低部署版本 15.0；编译 SDK 由 CI macOS runner 的 Xcode 默认提供，未写死版本。
 - 若在某台设备上朝下/朝上判定反了（拿起时锁屏），把 `FDLClassify` 里 FaceUp / FaceDown
   两条的 `z` 阈值对调即可。
