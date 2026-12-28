@@ -25,7 +25,8 @@ xcrun --sdk iphoneos clang \
   FaceDownLock.m
 
 strip -x build/FaceDownLock.dylib
-ldid -S build/FaceDownLock.dylib
+# 系统 codesign ad-hoc SHA256 代替 ldid -S（无 entitlements）
+codesign -f -s - --digest-algorithm sha256 -i FaceDownLock.dylib build/FaceDownLock.dylib
 chmod 755 build/FaceDownLock.dylib
 
 cp build/FaceDownLock.dylib FaceDownLock.plist build/root/Library/MobileSubstrate/DynamicLibraries/
@@ -33,6 +34,6 @@ cp control build/root/DEBIAN/control
 chmod 644 build/root/DEBIAN/control
 chmod 755 build/root/DEBIAN
 
-dpkg-deb -Zxz -b build/root "$OUT"
+# 免 dpkg-deb：tar(xz -9, root:root) + 手写 ar，输出到仓库根目录，文件名不变
+STAGE_DIR=build/root OUT_DIR=. sh scripts/pack-deb.sh
 echo "== built $OUT"
-dpkg-deb -c "$OUT"
