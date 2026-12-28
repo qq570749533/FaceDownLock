@@ -17,7 +17,6 @@
 #import <CoreMotion/CoreMotion.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <notify.h>
 
 #pragma mark - 常量
 
@@ -43,10 +42,6 @@ static NSInteger fdl_downStreak = 0;
 static BOOL fdl_lockedThisEpisode = NO;
 static dispatch_block_t fdl_pendingLock;
 static NSTimeInterval fdl_lastLockTime = 0;   // 最近一次成功锁屏时间，用于冷却窗节流
-static BOOL fdl_motionRunning = NO;           // 仅在 stateQueue 上读写
-static BOOL fdl_recheckScheduled = NO;        // 暂停复查拍去重，仅 stateQueue
-static int fdl_blankedToken = -1;             // hasBlankedScreen notify token，-1=不可用
-static volatile int fdl_motionGeneration = 0; // 每次恢复运行递增，handler 据此复位节流状态
 
 #pragma mark - 私有接口（运行时解析，不依赖私有头文件）
 
@@ -90,16 +85,6 @@ static BOOL FDLIsDeviceLocked(void) {
     } @catch (__unused NSException *e) {}
     return NO;
 }
-
-// 屏幕是否已熄灭（息屏但未必锁定，如自动锁定关闭时按电源键）。
-// notify token 注册失败时按未熄灭处理，锁屏判定仍独立生效。
-static BOOL FDLIsScreenBlanked(void) {
-    if (fdl_blankedToken < 0) return NO;
-    uint64_t state = 0;
-    return notify_get_state(fdl_blankedToken, &state) == NOTIFY_STATUS_OK && state != 0;
-}
-
-static void FDLUpdateMotionState(void);  // 前置声明，定义在启动一节
 
 // 返回是否成功下发锁屏动作；两条私有路径都缺选择器时返回 NO，调用方不记冷却/回合标记。
 static BOOL FDLLockDevice(void) {
@@ -168,56 +153,12 @@ static FDLMotionType FDLClassify(CMDeviceMotion *motion) {
 static void FDLHandleMotion(CMDeviceMotion *motion) {
     if (!motion) return;
 
-    // motion 回调在串行队列上，以下静态量只在此队列访问。
-    // 投递节流：只在姿态转换、朝下计数未满、或持续朝下满 1 秒复查时才投递
-    // stateQueue，静止/持续朝下时不再 20Hz dispatch_async。
-    static FDLMotionType lastType = FDLMotionOther;
-    static NSInteger downFrames = 0;
-    static NSTimeInterval lastDispatchAt = 0;
-    static NSTimeInterval lastLockCheckAt = 0;
-    static int lastGeneration = 0;
-    if (lastGeneration != fdl_motionGeneration) {
-        lastGeneration = fdl_motionGeneration;
-        lastType = FDLMotionOther;
-        downFrames = 0;
-        lastDispatchAt = 0;
-    }
-
     FDLMotionType type = FDLClassify(motion);
-    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
-
-    // 1Hz 锁屏/息屏复查：通知万一没送达，也能在一秒内停掉 motion 省电。
-    if (now - lastLockCheckAt >= 1.0) {
-        lastLockCheckAt = now;
-        if (FDLIsDeviceLocked() || FDLIsScreenBlanked()) {
-            dispatch_async(fdl_stateQueue, ^{ FDLUpdateMotionState(); });
-            lastType = type;
-            return;
-        }
-    }
-
-    BOOL shouldDispatch = NO;
-    if (type == FDLMotionFaceDown) {
-        downFrames++;
-        if (lastType != FDLMotionFaceDown || downFrames <= FDL_DOWN_STREAK_NEEDED ||
-            now - lastDispatchAt >= 1.0) {
-            shouldDispatch = YES;
-        }
-    } else {
-        if (lastType == FDLMotionFaceDown) shouldDispatch = YES;  // 离开朝下：取消待锁
-        downFrames = 0;
-    }
-    lastType = type;
-    if (!shouldDispatch) return;
-    lastDispatchAt = now;
-
     dispatch_async(fdl_stateQueue, ^{
         if (type == FDLMotionFaceDown) {
-            // 节流后每投递一次代表至少一帧朝下；计数按投递次数累计，
-            // 首两帧逐帧投递，语义与逐帧计数一致。
             fdl_downStreak++;
-            NSTimeInterval t = CFAbsoluteTimeGetCurrent();
-            BOOL inCooldown = (fdl_lastLockTime > 0 && t - fdl_lastLockTime < FDL_RELOCK_COOLDOWN);
+            NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+            BOOL inCooldown = (fdl_lastLockTime > 0 && now - fdl_lastLockTime < FDL_RELOCK_COOLDOWN);
             if (fdl_downStreak >= FDL_DOWN_STREAK_NEEDED &&
                 !fdl_lockedThisEpisode && !inCooldown && !FDLIsDeviceLocked()) {
                 FDLScheduleLock();
@@ -235,51 +176,6 @@ static void FDLHandleMotion(CMDeviceMotion *motion) {
 
 #pragma mark - 启动
 
-// 锁屏/息屏时暂停 deviceMotion（20Hz 常驻含锁屏是主要功耗来源），亮屏解锁恢复。
-// 恢复触发三路冗余：Darwin 通知（lockstate/hasBlankedScreen）、受保护数据可用通知、
-// 暂停期间每 5 秒低频复查兜底（通知在 SpringBoard 内万一不送达也不会永久停摆；
-// 5 秒一次 isLocked 查询与 20Hz motion 相比可忽略）。状态恢复：暂停时取消待锁并
-// 复位 streak/回合标记，冷却时间保留；恢复后需重新连续朝下才挂锁，不会误锁。
-static void FDLUpdateMotionState(void) {
-    // 仅在 stateQueue 调用。
-    @try {
-        if (!fdl_motion || !fdl_motion.deviceMotionAvailable) return;
-        BOOL shouldRun = !FDLIsDeviceLocked() && !FDLIsScreenBlanked();
-        if (shouldRun && !fdl_motionRunning) {
-            fdl_downStreak = 0;
-            fdl_lockedThisEpisode = NO;
-            [fdl_motion startDeviceMotionUpdatesToQueue:fdl_motionQueue
-                                             withHandler:^(CMDeviceMotion *motion, NSError *error) {
-                FDLHandleMotion(motion);
-            }];
-            fdl_motionRunning = YES;
-            fdl_motionGeneration++;
-        } else if (!shouldRun) {
-            if (fdl_motionRunning) {
-                [fdl_motion stopDeviceMotionUpdates];
-                fdl_motionRunning = NO;
-                FDLCancelPendingLock();
-                fdl_downStreak = 0;
-                fdl_lockedThisEpisode = NO;
-            }
-            // 暂停期间低频复查，直到恢复运行为止；含开机即锁屏的情形。
-            // 去重标志保证同时只有一拍在途，通知多次触发不叠加。
-            if (!fdl_recheckScheduled) {
-                fdl_recheckScheduled = YES;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
-                               fdl_stateQueue, ^{
-                    fdl_recheckScheduled = NO;
-                    if (!fdl_motionRunning) FDLUpdateMotionState();
-                });
-            }
-        }
-    } @catch (__unused NSException *e) {}
-}
-
-static void FDLRequestMotionStateUpdate(void) {
-    dispatch_async(fdl_stateQueue, ^{ FDLUpdateMotionState(); });
-}
-
 static void FDLStartMotion(void) {
     @try {
         fdl_motion = [[CMMotionManager alloc] init];
@@ -289,29 +185,10 @@ static void FDLStartMotion(void) {
         fdl_motionQueue = [[NSOperationQueue alloc] init];
         fdl_motionQueue.maxConcurrentOperationCount = 1;
         fdl_motionQueue.name = @"com.facedowntolock.motion";
-
-        // 息屏状态 token + 锁屏/息屏变化通知
-        notify_register_check("com.apple.springboard.hasBlankedScreen", &fdl_blankedToken);
-        int token = 0;
-        notify_register_dispatch("com.apple.springboard.lockstate", &token,
-                                 dispatch_get_main_queue(), ^(int t) {
-            FDLRequestMotionStateUpdate();
-        });
-        notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &token,
-                                 dispatch_get_main_queue(), ^(int t) {
-            FDLRequestMotionStateUpdate();
-        });
-        // 解锁后受保护数据变为可用，作为恢复的另一路信号。
-        [[NSNotificationCenter defaultCenter]
-            addObserverForName:UIApplicationProtectedDataDidBecomeAvailable
-                        object:nil queue:[NSOperationQueue mainQueue]
-                    usingBlock:^(NSNotification *note) { FDLRequestMotionStateUpdate(); }];
-        [[NSNotificationCenter defaultCenter]
-            addObserverForName:UIApplicationProtectedDataWillBecomeUnavailable
-                        object:nil queue:[NSOperationQueue mainQueue]
-                    usingBlock:^(NSNotification *note) { FDLRequestMotionStateUpdate(); }];
-
-        FDLRequestMotionStateUpdate();
+        [fdl_motion startDeviceMotionUpdatesToQueue:fdl_motionQueue
+                                         withHandler:^(CMDeviceMotion *motion, NSError *error) {
+            FDLHandleMotion(motion);
+        }];
     } @catch (__unused NSException *e) {}
 }
 
