@@ -4,9 +4,10 @@
 // 纯 libobjc 原生运行时，不链接 CydiaSubstrate / Logos，rootless / roothide（/var/jb、
 // .jbroot）下都能加载。
 //
-// 检测：CMMotionManager deviceMotion gravity 判定朝下（fabs(y) <= 0.15 && z >= 0.8）。
-// 连续 2 帧朝下挂一个 3 秒延迟锁；中途翻起 / 离开朝下即取消，触发时再确认
-// 仍朝下且未锁才执行。
+// 检测：CMMotionManager deviceMotion gravity 判定朝下（fabs(y) <= 0.15 && z >= 0.8），
+// 且须静止（rotationRate / userAcceleration 均低于门限，走路/乘车朝下不算静置）。
+// 连续 2 帧朝下静止挂一个 3 秒延迟锁；中途翻起 / 离开朝下 / 移动即取消，
+// 触发时再确认仍朝下且未锁才执行。
 // 锁屏：SpringBoard sharedApplication -> _simulateLockButtonPress（私有头
 // SpringBoard.h 已确认）；缺选择器时回退 SBLockScreenManager lockUIFromSource:withOptions:。
 //
@@ -30,6 +31,10 @@ static const NSInteger FDL_DOWN_STREAK_NEEDED = 2;  // 连续 N 帧朝下才挂�
 static const NSTimeInterval FDL_LOCK_DELAY = 3.0;  // 朝下静置多久后锁屏
 static const NSTimeInterval FDL_RELOCK_COOLDOWN = 6.0;  // 锁屏后冷却窗：窗内不再挂锁，防息屏/亮屏振荡
 static const NSTimeInterval FDL_LOCKED_CHECK_INTERVAL = 1.0;  // 锁屏状态复查节流
+// 静止门限（取宽松值防误杀静置）：角速度模长 rad/s、用户加速度模长 g。
+// 走路摆动/乘车颠簸通常远超此值；桌面静置远低于此值。
+static const double FDL_STILL_ROTATION_MAX = 0.25;
+static const double FDL_STILL_ACCEL_MAX    = 0.08;
 
 typedef NS_ENUM(NSInteger, FDLMotionType) {
     FDLMotionOther = 0,
@@ -214,11 +219,23 @@ static void FDLCancelPendingLock(void) {
 
 #pragma mark - 姿态判定
 
+// 静止判定：只看 gravity 时走路/乘车屏幕朝下保持 3 秒也会误锁，
+// 故朝下还须角速度与用户加速度都低（真静置），移动中一律按 Other 处理，
+// 从而走既有「离开朝下」路径取消待执行锁、静止后重新计数。
+static BOOL FDLIsStill(CMDeviceMotion *motion) {
+    CMRotationRate r = motion.rotationRate;
+    CMAcceleration a = motion.userAcceleration;
+    double rot = sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
+    double acc = sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    return rot <= FDL_STILL_ROTATION_MAX && acc <= FDL_STILL_ACCEL_MAX;
+}
+
 static FDLMotionType FDLClassify(CMDeviceMotion *motion) {
     double y = motion.gravity.y;
     double z = motion.gravity.z;
 
-    if (fabs(y) <= FDL_SIDE_TOLERANCE && z >= FDL_GRAVITY_THRESHOLD) return FDLMotionFaceDown;
+    if (fabs(y) <= FDL_SIDE_TOLERANCE && z >= FDL_GRAVITY_THRESHOLD && FDLIsStill(motion))
+        return FDLMotionFaceDown;
     if (fabs(y) <= FDL_SIDE_TOLERANCE && z <= -FDL_GRAVITY_THRESHOLD) return FDLMotionFaceUp;
     return FDLMotionOther;
 }
