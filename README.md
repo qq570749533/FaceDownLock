@@ -1,4 +1,16 @@
-# FaceDownLock（设备朝下锁屏）
+# 设备朝下锁屏
+
+设备朝下锁屏：屏幕朝下静置时自动锁定设备（thin arm64e）
+
+## 基本信息
+
+- 包名：`com.facedowntolock`
+- 当前版本：`1.1.5`
+- 架构：`iphoneos-arm64e`
+- 依赖：`mobilesubstrate, firmware (>= 15.0)`
+- 构建：GitHub Actions，Intel 免 brew（macos-15-intel）
+
+## 详细说明
 
 屏幕朝下放置时自动锁定设备，注入 `com.apple.springboard`。面向 Dopamine 等
 rootless / roothide 越狱，arm64e 单切片。
